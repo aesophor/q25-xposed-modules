@@ -9,6 +9,10 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.graphics.Bitmap;
@@ -36,10 +40,13 @@ import android.widget.SearchView;
 import android.widget.TextView;
 import android.widget.Toolbar;
 
+import org.xmlpull.v1.XmlPullParser;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -62,11 +69,18 @@ public final class Hook implements IXposedHookLoadPackage {
   private static final String SEARCH_PKG = PKG + ".intelligence";
   private static final String EXTRA_PHOTO = "com.q25.settings.photo", EXTRA_ACCOUNT = "com.q25.settings.account";
   private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+  // String names in Settings, and what they say instead. Change NAMES_VERSION along with these.
+  private static final String HARDWARE = "keyboard_function_settings", HARDWARE_SUBTITLE = "Trackpad, keyboard wakeup";
+  private static final Map<String, String> NAMES = Map.of(HARDWARE, "Q25 Hardware Settings", "keyboard_mode_settings", "Trackpad mode");
+  private static final String DURASPEED = "com.mediatek.duraspeed", DURASPEED_SUBTITLE = "Background app limits";
+  private static final String HARDWARE_PAGE_KEY = "q25_hardware_page";
+  private static final int NAMES_VERSION = 5;
   private static final int AVATAR_DP = 40;
   private static final int BAR_DP = 44;  // both search bars; 52dp and 48dp in the stock layouts
   private static final int TITLE_BAR_DP = 64;  // sub-pages
   private static final Set<String> logged = ConcurrentHashMap.newKeySet();
   private static final Map<Object, Toolbar> flat = Collections.synchronizedMap(new WeakHashMap<>());  // changed headers
+  private static final ThreadLocal<String> indexedPage = new ThreadLocal<>();  // class of the page being indexed
   private static boolean installed;
   private static volatile Bitmap smallPhoto;  // what the search page gets; null until loaded, or if there is no photo
   private static volatile boolean photoLoaded;
@@ -174,16 +188,15 @@ public final class Hook implements IXposedHookLoadPackage {
       @Override protected void afterHookedMethod(MethodHookParam p) {
         try {
           Resources r = ((Context) p.thisObject).getResources();
-          String[][] all = {{"keyboard_function_settings", "Q25 Hardware Settings"}, {"keyboard_mode_settings", "Trackpad mode"}};
-          for (String[] n : all) {
-            int id = r.getIdentifier(n[0], "string", PKG);
-            if (id != 0) names.put(id, n[1]);
+          for (Map.Entry<String, String> n : NAMES.entrySet()) {
+            int id = r.getIdentifier(n.getKey(), "string", PKG);
+            if (id != 0) names.put(id, n.getValue());
           }
           int entries = r.getIdentifier("keyboard_mode_entries", "array", PKG);
           if (entries != 0) options.add(entries);
-          int hardware = r.getIdentifier("keyboard_function_settings", "string", PKG);
-          if (hardware != 0) subtitles.put(hardware, "Trackpad, keyboard wakeup");
-          if (names.size() != all.length) logOnce("names: found " + names.size() + " of " + all.length);
+          int hardware = r.getIdentifier(HARDWARE, "string", PKG);
+          if (hardware != 0) subtitles.put(hardware, HARDWARE_SUBTITLE);
+          if (names.size() != NAMES.size()) logOnce("names: found " + names.size() + " of " + NAMES.size());
         } catch (Throwable t) { logOnce("names: " + t); }
       }
     });
@@ -227,8 +240,8 @@ public final class Hook implements IXposedHookLoadPackage {
     XposedBridge.hookMethod(tile.getMethod("getSummary", Context.class), new XC_MethodHook() {
       @Override protected void afterHookedMethod(MethodHookParam p) {
         try {
-          if (TextUtils.isEmpty((CharSequence) p.getResult()) && "com.mediatek.duraspeed".equals(owner.invoke(p.thisObject))) {
-            p.setResult("Background app limits");
+          if (TextUtils.isEmpty((CharSequence) p.getResult()) && DURASPEED.equals(owner.invoke(p.thisObject))) {
+            p.setResult(DURASPEED_SUBTITLE);
           }
         } catch (Throwable t) { logOnce("DuraSpeed subtitle: " + t); }
       }
@@ -453,7 +466,126 @@ public final class Hook implements IXposedHookLoadPackage {
         installed = true;
         log("loaded in " + lp.processName + ": onCreateView=" + n);
       } catch (Throwable t) { log("install failed: " + t); }
+      try { hookIndex(lp.classLoader); } catch (Throwable t) { log("search index not hooked: " + t); }
     }
+  }
+
+  /**
+   * The search app reads Settings' XML files itself and keeps the texts in a database, so it needs the new names too.
+   * It rebuilds the database when the versions of the apps in it change. This module's names count as one more version,
+   * so they are picked up once, and the old names come back if the module is turned off.
+   */
+  private static void hookIndex(ClassLoader cl) throws Exception {
+    Class<?> xml = cl.loadClass(SEARCH_PKG + ".search.indexing.XmlParserUtils");
+    Method title = xml.getDeclaredMethod("getDataTitle", Context.class, AttributeSet.class);
+    Method summary = xml.getDeclaredMethod("getDataSummary", Context.class, AttributeSet.class);
+    Method versions = method(cl.loadClass(SEARCH_PKG + ".search.indexing.IndexDatabaseHelper"), "buildProviderVersionedNames", 2);
+    XposedBridge.hookMethod(title, new XC_MethodHook() {
+      @Override protected void afterHookedMethod(MethodHookParam p) {
+        String s = NAMES.get(isHardwarePage(p) ? HARDWARE : titleName(p));
+        if (s != null) p.setResult(s);
+      }
+    });
+    XposedBridge.hookMethod(summary, new XC_MethodHook() {
+      @Override protected void afterHookedMethod(MethodHookParam p) {
+        if (isHardwarePage(p) || HARDWARE.equals(titleName(p))) p.setResult(HARDWARE_SUBTITLE);
+      }
+    });
+    // Search finds pages by the title in their own XML file, and the hardware page has none. It also needs a key.
+    XposedBridge.hookMethod(xml.getDeclaredMethod("getDataKey", Context.class, AttributeSet.class), new XC_MethodHook() {
+      @Override protected void afterHookedMethod(MethodHookParam p) {
+        if (p.getResult() == null && isHardwarePage(p)) p.setResult(HARDWARE_PAGE_KEY);
+      }
+    });
+    Class<?> page = cl.loadClass("android.provider.SearchIndexableData"), row = cl.loadClass(SEARCH_PKG + ".search.indexing.IndexData");
+    Field pageClass = field(page, "className"), pageContext = field(page, "context");
+    Field rowKey = field(row, "key"), rowIcon = field(row, "iconResId");
+    XposedBridge.hookMethod(method(cl.loadClass(SEARCH_PKG + ".search.indexing.IndexDataConverter"), "convertResource", 3), new XC_MethodHook() {
+      @Override protected void beforeHookedMethod(MethodHookParam p) {
+        try { indexedPage.set((String) pageClass.get(p.args[0])); } catch (Throwable t) { logOnce("indexed page: " + t); }
+      }
+      @Override protected void afterHookedMethod(MethodHookParam p) {
+        indexedPage.remove();
+        try {
+          for (Object row : (List<?>) p.getResult()) {
+            if (!HARDWARE_PAGE_KEY.equals(rowKey.get(row))) continue;
+            Resources r = ((Context) pageContext.get(p.args[0])).getResources();
+            // The home page's own keyboard icon is plain black here. This one follows the theme.
+            rowIcon.setInt(row, r.getIdentifier("ic_settings_keyboards", "drawable", PKG));
+          }
+        } catch (Throwable t) { logOnce("icon in search: " + t); }
+      }
+    });
+    try { hookDuraSpeed(cl, row); } catch (Throwable t) { log("DuraSpeed not added to search: " + t); }
+    XposedBridge.hookMethod(versions, new XC_MethodHook() {
+      @Override protected void afterHookedMethod(MethodHookParam p) {
+        p.setResult(p.getResult() + ",com.q25.settings:" + NAMES_VERSION);
+      }
+    });
+  }
+
+  /** DuraSpeed is an app of its own that gives search nothing to index, so this adds a row for it. */
+  private static void hookDuraSpeed(ClassLoader cl, Class<?> row) throws Exception {
+    Class<?> builder = cl.loadClass(row.getName() + "$Builder");
+    Method build = method(builder, "build", 0), app = method(cl.loadClass("android.app.ActivityThread"), "currentApplication", 0);
+    XposedBridge.hookMethod(method(cl.loadClass(SEARCH_PKG + ".search.indexing.IndexDataConverter"), "convertPreIndexDataToIndexData", 1), new XC_MethodHook() {
+      @SuppressWarnings("unchecked")
+      @Override protected void afterHookedMethod(MethodHookParam p) {
+        try {
+          List<Object> rows = (List<Object>) p.getResult();
+          if (rows.isEmpty()) return;  // not a full rebuild: the row is already there
+          PackageManager pm = ((Context) app.invoke(null)).getPackageManager();
+          Intent entry = new Intent(PKG + ".action.EXTRA_SETTINGS").setPackage(DURASPEED);
+          for (ResolveInfo found : pm.queryIntentActivities(entry, PackageManager.GET_META_DATA)) {
+            ActivityInfo a = found.activityInfo;
+            Object b = builder.getDeclaredConstructor().newInstance();
+            Object[][] values = {
+                {"setTitle", a.loadLabel(pm).toString()}, {"setSummaryOn", DURASPEED_SUBTITLE},
+                {"setIconResId", a.metaData == null ? 0 : a.metaData.getInt(PKG + ".icon")},
+                {"setPackageName", DURASPEED}, {"setAuthority", DURASPEED}, {"setKey", "q25_duraspeed"}, {"setEnabled", true},
+                {"setIntentAction", entry.getAction()}, {"setIntentTargetPackage", DURASPEED}, {"setIntentTargetClass", a.name},
+                // Only Settings may open DuraSpeed. With a menu key, search asks Settings to open the result.
+                {"setTopLevelMenuKey", "top_level_apps"}};
+            for (Object[] v : values) method(builder, (String) v[0], 1).invoke(b, v[1]);
+            rows.add(build.invoke(b));
+            break;
+          }
+        } catch (Throwable t) { logOnce("DuraSpeed in search: " + t); }
+      }
+    });
+    // Its icon is plain white, which would not show on a light background.
+    XposedBridge.hookMethod(method(cl.loadClass(SEARCH_PKG + ".search.query.CursorToSearchResultConverter"), "getIconForPackage", 3), new XC_MethodHook() {
+      @Override protected void afterHookedMethod(MethodHookParam p) {
+        if (!DURASPEED.equals(p.args[1]) || p.getResult() == null) return;
+        try {
+          Context c = (Context) ((Map<?, ?>) p.args[0]).get(DURASPEED);
+          TypedArray a = c.obtainStyledAttributes(new int[] {android.R.attr.colorControlNormal});
+          ColorStateList color = a.getColorStateList(0);
+          a.recycle();
+          Drawable icon = ((Drawable) p.getResult()).mutate();
+          if (color != null) icon.setTintList(color);
+          p.setResult(icon);
+        } catch (Throwable t) { logOnce("DuraSpeed icon: " + t); }
+      }
+    });
+  }
+
+  /** Whether the XML element being read is the root of the hardware page's file. */
+  private static boolean isHardwarePage(XC_MethodHook.MethodHookParam p) {
+    try {
+      return (PKG + ".keyboard.KeyboardFunctionSettings").equals(indexedPage.get())
+          && p.args[1] instanceof XmlPullParser && ((XmlPullParser) p.args[1]).getDepth() == 1;
+    } catch (Throwable t) { logOnce("hardware page: " + t); return false; }
+  }
+
+  /** The name of the string that is the title of the XML element being read, or "" if it isn't one of Settings' strings. */
+  private static String titleName(XC_MethodHook.MethodHookParam p) {
+    try {
+      Context c = (Context) p.args[0];
+      int id = ((AttributeSet) p.args[1]).getAttributeResourceValue(ANDROID_NS, "title", 0);
+      if (id != 0 && PKG.equals(c.getPackageName())) return c.getResources().getResourceEntryName(id);
+    } catch (Throwable t) { logOnce("search index: " + t); }
+    return "";
   }
 
   /** Makes the search page's square gray bar look like the one on the home page. */
