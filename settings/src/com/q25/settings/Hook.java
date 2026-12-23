@@ -251,6 +251,15 @@ public final class Hook implements IXposedHookLoadPackage {
     renameAttribute(preference, "title", "setTitle", names);
     renameAttribute(preference, "title", "setSummary", subtitles);
     renameAttribute(cl.loadClass("androidx.preference.DialogPreference"), "dialogTitle", "setDialogTitle", names);
+    // About phone: the avatar and "Basic info" are both number 0, and Android puts the one without a title last.
+    Method getKey = preference.getMethod("getKey"), setOrder = preference.getMethod("setOrder", int.class);
+    XposedBridge.hookMethod(preference.getDeclaredConstructor(Context.class, AttributeSet.class, int.class, int.class), new XC_MethodHook() {
+      @Override protected void afterHookedMethod(MethodHookParam p) {
+        try {
+          if ("my_device_info_header".equals(getKey.invoke(p.thisObject))) setOrder.invoke(p.thisObject, -1);
+        } catch (Throwable t) { logOnce("About phone order: " + t); }
+      }
+    });
   }
 
   private static String capitalized(String s) {
