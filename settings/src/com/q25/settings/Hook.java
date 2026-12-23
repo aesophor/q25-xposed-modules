@@ -5,8 +5,10 @@ import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.Application;
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.graphics.Bitmap;
@@ -16,6 +18,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Looper;
 import android.os.UserManager;
 import android.text.TextUtils;
 import android.util.AttributeSet;
@@ -79,6 +83,7 @@ public final class Hook implements IXposedHookLoadPackage {
             Activity a = (Activity) p.thisObject;
             try { setUp(a); } catch (Throwable t) { logOnce("set up: " + t); }
             try { styleHomeBar(a); } catch (Throwable t) { logOnce("home search bar: " + t); }
+            try { keepSearchReady(a); } catch (Throwable t) { logOnce("search app: " + t); }
           }
         }).size();
         int m = XposedBridge.hookAllMethods(Activity.class, "startActivityForResult", new XC_MethodHook() {
@@ -391,6 +396,45 @@ public final class Hook implements IXposedHookLoadPackage {
     text.setPaddingRelative(0, 0, 0, 0);
     text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
     slim(bar);
+  }
+
+  /**
+   * Starting the search app takes most of a second, and Android covers that with an empty window, as for a new app.
+   * So it is started in the background while the home page is visible, by binding to a service it has.
+   */
+  private static void keepSearchReady(Activity a) {
+    if (a.isFinishing()) return;
+    ServiceConnection c = new ServiceConnection() {
+      @Override public void onServiceConnected(ComponentName n, IBinder b) {}
+      @Override public void onServiceDisconnected(ComponentName n) {}
+    };
+    Intent i = new Intent().setClassName(SEARCH_PKG, SEARCH_PKG + ".suggestions.SuggestionService");
+    a.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+      private boolean started, bound;
+      @Override public void onActivityStarted(Activity x) {
+        started = true;
+        // Once the home page is drawn and has nothing left to do, so it doesn't open slower.
+        Looper.myQueue().addIdleHandler(() -> { bind(); return false; });
+      }
+      private void bind() {
+        if (!started || bound) return;
+        try {
+          bound = true;  // also after a failed bind, which must be undone too
+          if (!a.bindService(i, c, Context.BIND_AUTO_CREATE)) logOnce("search app: could not be started early");
+        } catch (Throwable t) { logOnce("search app: " + t); }
+      }
+      @Override public void onActivityStopped(Activity x) {
+        started = false;
+        if (!bound) return;
+        bound = false;
+        try { a.unbindService(c); } catch (Throwable t) { logOnce("search app, unbind: " + t); }
+      }
+      @Override public void onActivityCreated(Activity x, Bundle b) {}
+      @Override public void onActivityResumed(Activity x) {}
+      @Override public void onActivityPaused(Activity x) {}
+      @Override public void onActivitySaveInstanceState(Activity x, Bundle b) {}
+      @Override public void onActivityDestroyed(Activity x) {}
+    });
   }
 
   /** The search page is a separate app. */
