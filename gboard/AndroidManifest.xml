@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.q25.gboard" android:versionCode="5" android:versionName="1.4.0">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+    <application android:label="Q25 Gboard" android:hasCode="true">
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposeddescription"
+            android:value="Gboard on the Q25 keyboard: ALT and SYM work only while held, and never lock. SYM+S opens symbols, SYM+W opens emoji, SYM+A/C/V select all, copy and paste. The $ key types $. Shift+Space switches language." />
+        <meta-data android:name="xposedminversion" android:value="93" />
+        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+    </application>
+</manifest>
