@@ -35,3 +35,20 @@ Removes the empty space, shows the account photo, and gives the keyboard setting
 | Home | <img src="docs/settings-home-before.png" width="320"> | <img src="docs/settings-home-after.png" width="320"> |
 | Search | <img src="docs/settings-search-before.png" width="320"> | <img src="docs/settings-search-after.png" width="320"> |
 | Pages | <img src="docs/settings-page-before.png" width="320"> | <img src="docs/settings-page-after.png" width="320"> |
+
+## GPU mode
+
+Part of the Settings module: **Q25 Hardware Settings > GPU mode**, and a quick settings tile. For games that lag while the GPU looks half idle.
+
+| Settings | Quick settings tile |
+|---|---|
+| <img src="docs/gpu-mode-settings.png" width="360"> | <img src="docs/gpu-mode-tile.png" width="360"> |
+
+| Mode | Lowest GPU clock | Urban Reign, mission 99 (ARMSX2) |
+|---|---|---|
+| Default | 390 MHz | about 50 fps |
+| Performance | 767 MHz | about 60 fps |
+
+Performance applies to every app and uses more battery. The kernel's heat and battery limits still come first.
+
+It needs root and a small KernelSU module. `settings/build.sh` builds both; install `q25-gpu-mode.zip` in KernelSU and restart.
