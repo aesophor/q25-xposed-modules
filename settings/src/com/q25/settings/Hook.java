@@ -7,6 +7,7 @@ import android.app.Application;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.ContentProvider;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
@@ -16,14 +17,17 @@ import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
+import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.UserManager;
@@ -41,16 +45,18 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SearchView;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.widget.Toolbar;
 
 import org.xmlpull.v1.XmlPullParser;
 
-import java.io.File;
-import java.io.FileOutputStream;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -74,18 +80,17 @@ public final class Hook implements IXposedHookLoadPackage {
   private static final String SEARCH_PKG = PKG + ".intelligence";
   private static final String EXTRA_PHOTO = "com.q25.settings.photo", EXTRA_ACCOUNT = "com.q25.settings.account";
   private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
-  // String names in Settings, and what they say instead. Change NAMES_VERSION along with these.
+  // String names in Settings, and what they say instead.
   private static final String HARDWARE = "keyboard_function_settings", HARDWARE_SUBTITLE = "Trackpad, keyboard wakeup, GPU mode";
   private static final Map<String, String> NAMES = Map.of(HARDWARE, "Q25 Hardware Settings", "keyboard_mode_settings", "Trackpad mode");
   private static final String DURASPEED = "com.mediatek.duraspeed", DURASPEED_SUBTITLE = "Background app limits";
   private static final String HARDWARE_PAGE_KEY = "q25_hardware_page";
-  // The lowest GPU clock, as an index into the kernel's table: 37 is 390 MHz, the lowest there is, and 19 is 767 MHz.
-  // Heat and battery limits still come first. ksu-module/ lets Settings write it, and sets it again after a restart.
-  private static final File GPU_FLOOR = new File("/sys/kernel/ged/hal/custom_boost_gpu_freq");
-  static final String GPU_MODE = "q25_gpu_mode", GPU_DEFAULT = "default", GPU_PERFORMANCE = "performance";
+  // The GPU mode that is asked for. ksu-module/service.sh waits for a change of the property and sets the clock.
+  static final String GPU_MODE = "q25_gpu_mode";
+  private static final String GPU_CHOICE = "persist.sys.q25_gpu_mode";
   static final String USB_DEBUGGING = "q25_usb_debugging";
+  private static final String BUILD_ID = "q25_build_id";  // asks Settings which build of this module it runs
   static final String TILE_PROVIDER = PKG + ".suggestions.status";  // a provider of Settings that other apps may call
-  private static final int NAMES_VERSION = 6;
   private static final int AVATAR_DP = 40;
   private static final int BAR_DP = 44;  // both search bars; 52dp and 48dp in the stock layouts
   private static final int TITLE_BAR_DP = 64;  // sub-pages
@@ -126,7 +131,7 @@ public final class Hook implements IXposedHookLoadPackage {
       } catch (Throwable t) { log("install failed: " + t); }
       try { hookSubPages(lp.classLoader); } catch (Throwable t) { log("sub-pages not hooked: " + t); }
       try { hookNames(lp.classLoader); } catch (Throwable t) { log("names not hooked: " + t); }
-      try { hookGpuMode(lp.classLoader); } catch (Throwable t) { log("GPU mode not added: " + t); }
+      try { hookOptions(lp.classLoader); } catch (Throwable t) { log("options not added: " + t); }
       try { hookTiles(lp.classLoader); } catch (Throwable t) { log("tiles not hooked: " + t); }
       try { hookComposePages(lp.classLoader); } catch (Throwable t) { log("Compose pages not hooked: " + t); }
     }
@@ -275,59 +280,148 @@ public final class Hook implements IXposedHookLoadPackage {
     });
   }
 
-  /** Adds "GPU mode" to the hardware page, second, between the trackpad mode and the wakeup switch. */
-  private static void hookGpuMode(ClassLoader cl) throws Exception {
-    Class<?> page = cl.loadClass(PKG + ".keyboard.KeyboardFunctionSettings");
-    Class<?> preference = cl.loadClass("androidx.preference.Preference"), list = cl.loadClass("androidx.preference.ListPreference");
-    Class<?> listener = cl.loadClass("androidx.preference.Preference$OnPreferenceChangeListener");
-    Method getScreen = page.getMethod("getPreferenceScreen"), getContext = preference.getMethod("getContext");
-    Class<?> screenGroup = cl.loadClass("androidx.preference.PreferenceGroup");
-    Method add = screenGroup.getMethod("addPreference", preference);
-    Method find = screenGroup.getMethod("findPreference", CharSequence.class), setOrder = preference.getMethod("setOrder", int.class);
-    Method setSummary = list.getMethod("setSummary", CharSequence.class);
-    CharSequence[] labels = {"Default", "Performance"}, values = {GPU_DEFAULT, GPU_PERFORMANCE};
-    String[] subtitles = {"Default: runs at 390 MHz or higher", "Performance: runs at 767 MHz or higher"};
-    XposedBridge.hookAllMethods(cl.loadClass(PKG + ".dashboard.DashboardFragment"), "onCreatePreferences", new XC_MethodHook() {
+  /** Makes the preference of an option. Its key and title are set by hookOptions. */
+  private interface RowMaker { Object make(Context c) throws Exception; }
+
+  /** A row this module adds to a page of Settings. */
+  private static final class Option {
+    final Class<?> page;
+    final String pageTitle, key, title, keywords;  // keywords: more words that find it in search
+    final String before;  // key of the row it goes above; last on the page if there is no such row
+    final RowMaker row;
+    Option(Class<?> page, String pageTitle, String key, String title, String keywords, String before, RowMaker row) {
+      this.page = page; this.pageTitle = pageTitle; this.key = key; this.title = title;
+      this.keywords = keywords; this.before = before; this.row = row;
+    }
+  }
+
+  /**
+   * Adds this module's own rows, to the pages and to search. To add one, add it to this list and nowhere else: search
+   * reads the same list, so it can't miss a row.
+   */
+  private static void hookOptions(ClassLoader cl) throws Exception {
+    Class<?> hardware = cl.loadClass(PKG + ".keyboard.KeyboardFunctionSettings");
+    List<Option> options = List.of(
+        new Option(hardware, NAMES.get(HARDWARE), GPU_MODE, "GPU mode", "graphics, performance, clock, speed, MHz, games, lag",
+            "wake_up", c -> gpuModeRow(cl, c)));
+    // Apart, so that a problem with one doesn't take the other with it.
+    try { addToPages(cl, options); } catch (Throwable t) { log("options not added to pages: " + t); }
+    try { addToSearch(cl, options); } catch (Throwable t) { log("options not added to search: " + t); }
+  }
+
+  private static void addToPages(ClassLoader cl, List<Option> options) throws Exception {
+    Class<?> preference = cl.loadClass("androidx.preference.Preference"), group = cl.loadClass("androidx.preference.PreferenceGroup");
+    Class<?> fragment = cl.loadClass(PKG + ".dashboard.DashboardFragment");
+    Method getScreen = fragment.getMethod("getPreferenceScreen"), getContext = preference.getMethod("getContext");
+    Method add = group.getMethod("addPreference", preference), find = group.getMethod("findPreference", CharSequence.class);
+    Method count = group.getMethod("getPreferenceCount"), get = group.getMethod("getPreference", int.class);
+    Method setOrder = preference.getMethod("setOrder", int.class), getParent = preference.getMethod("getParent");
+    Method setKey = preference.getMethod("setKey", String.class), setTitle = preference.getMethod("setTitle", CharSequence.class);
+    XposedBridge.hookAllMethods(fragment, "onCreatePreferences", new XC_MethodHook() {
       @Override protected void afterHookedMethod(MethodHookParam p) {
-        if (!page.isInstance(p.thisObject)) return;
-        try {
-          Object screen = getScreen.invoke(p.thisObject);
-          Context c = (Context) getContext.invoke(screen);
-          boolean performance = GPU_PERFORMANCE.equals(Settings.Global.getString(c.getContentResolver(), GPU_MODE));
-          boolean allowed = GPU_FLOOR.canWrite();
-          Object row = list.getConstructor(Context.class).newInstance(c);
-          list.getMethod("setKey", String.class).invoke(row, GPU_MODE);
-          list.getMethod("setPersistent", boolean.class).invoke(row, false);
-          list.getMethod("setTitle", CharSequence.class).invoke(row, "GPU mode");
-          list.getMethod("setDialogTitle", CharSequence.class).invoke(row, "GPU mode");
-          list.getMethod("setEntries", CharSequence[].class).invoke(row, (Object) labels);
-          list.getMethod("setEntryValues", CharSequence[].class).invoke(row, (Object) values);
-          list.getMethod("setValue", String.class).invoke(row, performance ? GPU_PERFORMANCE : GPU_DEFAULT);
-          list.getMethod("setEnabled", boolean.class).invoke(row, allowed);
-          setSummary.invoke(row, allowed ? subtitles[performance ? 1 : 0] : "Needs the Q25 GPU Mode module in KernelSU");
-          Object onChange = Proxy.newProxyInstance(cl, new Class<?>[] {listener}, (self, m, args) -> {
-            switch (m.getName()) {
-              case "onPreferenceChange":
-                try {
-                  setGpuMode(c, (String) args[1]);
-                  setSummary.invoke(row, subtitles[GPU_PERFORMANCE.equals(args[1]) ? 1 : 0]);
-                  return true;
-                } catch (Throwable t) { log("GPU mode not changed: " + t); return false; }
-              case "equals": return self == args[0];
-              case "hashCode": return System.identityHashCode(self);
-              default: return "Q25Settings GPU mode";
+        for (Option o : options) {
+          if (!o.page.isInstance(p.thisObject)) continue;
+          try {
+            Object screen = getScreen.invoke(p.thisObject);
+            Object row = o.row.make((Context) getContext.invoke(screen));
+            setKey.invoke(row, o.key);
+            setTitle.invoke(row, o.title);
+            Object next = find.invoke(screen, o.before);
+            Object parent = next == null ? screen : getParent.invoke(next);  // the screen, or a group on it
+            int n = (int) count.invoke(parent), order = 0;
+            Object[] rows = new Object[n];
+            for (int i = 0; i < n; i++) rows[i] = get.invoke(parent, i);
+            for (Object r : rows) {  // number the rows again, leaving a gap for the new one
+              if (r == next) setOrder.invoke(row, order++);
+              setOrder.invoke(r, order++);
             }
-          });
-          list.getMethod("setOnPreferenceChangeListener", listener).invoke(row, onChange);
-          Object wakeUp = find.invoke(screen, "wake_up");
-          if (wakeUp != null) {  // the page's own two rows are numbers 0 and 1; without this one, GPU mode goes last
-            setOrder.invoke(wakeUp, 2);
-            setOrder.invoke(row, 1);
-          }
-          add.invoke(screen, row);
-        } catch (Throwable t) { logOnce("GPU mode: " + t); }
+            if (next == null) setOrder.invoke(row, order);
+            add.invoke(parent, row);
+          } catch (Throwable t) { logOnce(o.title + ": " + t); }
+        }
       }
     });
+  }
+
+  /** The search app reads the pages' XML files, which don't have these rows, and this list that a page can give it. */
+  private static void addToSearch(ClassLoader cl, List<Option> options) throws Exception {
+    Class<?> raw = cl.loadClass("com.android.settingslib.search.SearchIndexableRaw");
+    Field key = raw.getField("key");
+    Set<Class<?>> pages = new HashSet<>();
+    for (Option o : options) pages.add(o.page);
+    for (Class<?> page : pages) {
+      Object provider = field(page, "SEARCH_INDEX_DATA_PROVIDER").get(null);
+      XposedBridge.hookMethod(provider.getClass().getMethod("getRawDataToIndex", Context.class, boolean.class), new XC_MethodHook() {
+        @Override protected void afterHookedMethod(MethodHookParam p) {
+          if (p.thisObject != provider) return;  // other pages share the method
+          try {
+            List<Object> rows = new ArrayList<>();
+            if (p.getResult() != null) rows.addAll((List<?>) p.getResult());
+            for (Option o : options) {
+              if (o.page != page) continue;
+              Object row = raw.getConstructor(Context.class).newInstance(p.args[0]);
+              key.set(row, o.key);
+              field(raw, "title").set(row, o.title);
+              field(raw, "keywords").set(row, o.keywords);
+              field(raw, "screenTitle").set(row, o.pageTitle);
+              rows.add(row);
+            }
+            p.setResult(rows);
+          } catch (Throwable t) { logOnce("options in search: " + t); }
+        }
+      });
+    }
+  }
+
+  private static Object gpuModeRow(ClassLoader cl, Context c) throws Exception {
+    Class<?> list = cl.loadClass("androidx.preference.ListPreference");
+    Class<?> listener = cl.loadClass("androidx.preference.Preference$OnPreferenceChangeListener");
+    Method setValue = list.getMethod("setValue", String.class), setSummary = list.getMethod("setSummary", CharSequence.class);
+    Method setEnabled = list.getMethod("setEnabled", boolean.class);
+    CharSequence[] labels = {"Default", "Performance"}, values = {GpuMode.DEFAULT, GpuMode.PERFORMANCE};
+    Object row = list.getConstructor(Context.class).newInstance(c);
+    list.getMethod("setPersistent", boolean.class).invoke(row, false);
+    list.getMethod("setDialogTitle", CharSequence.class).invoke(row, "GPU mode");
+    list.getMethod("setEntries", CharSequence[].class).invoke(row, (Object) labels);
+    list.getMethod("setEntryValues", CharSequence[].class).invoke(row, (Object) values);
+
+    ContentResolver resolver = c.getApplicationContext().getContentResolver();
+    WeakReference<Object> weak = new WeakReference<>(row);
+    Handler main = new Handler(Looper.getMainLooper());
+    // Shows what is really set, also when the tile changes it while the page is open.
+    ContentObserver show = new ContentObserver(main) {
+      @Override public void onChange(boolean self) {
+        Object r = weak.get();
+        if (r == null) { resolver.unregisterContentObserver(this); return; }  // the page is gone
+        try {
+          String mode = GpuMode.current(resolver);
+          if (mode != null) setValue.invoke(r, mode);
+          setEnabled.invoke(r, mode != null);
+          setSummary.invoke(r, mode == null ? "Needs the Q25 GPU Mode module in KernelSU"
+              : mode.equals(GpuMode.PERFORMANCE) ? "Performance: runs at 767 MHz or higher" : "Default: runs at 390 MHz or higher");
+        } catch (Throwable t) { logOnce("GPU mode row: " + t); }
+      }
+    };
+    show.onChange(true);
+    resolver.registerContentObserver(GpuMode.STATE_URI, false, show);
+    Object onChange = Proxy.newProxyInstance(cl, new Class<?>[] {listener}, (self, m, args) -> {
+      switch (m.getName()) {
+        case "onPreferenceChange":
+          String mode = (String) args[1];
+          new Thread(() -> {
+            try { setGpuMode(resolver, mode); } catch (Throwable t) {
+              log("GPU mode not changed: " + t);
+              main.post(() -> Toast.makeText(c, "GPU mode not changed", Toast.LENGTH_LONG).show());
+            }
+          }, "q25-gpu-mode").start();
+          return false;  // the observer changes the row, once it is done
+        case "equals": return self == args[0];
+        case "hashCode": return System.identityHashCode(self);
+        default: return "Q25Settings GPU mode";
+      }
+    });
+    list.getMethod("setOnPreferenceChangeListener", listener).invoke(row, onChange);
+    return row;
   }
 
   /** Lets GpuModeTile and UsbDebuggingTile, and no other app, change their settings. */
@@ -335,6 +429,12 @@ public final class Hook implements IXposedHookLoadPackage {
     Class<?> provider = cl.loadClass(PKG + ".dashboard.suggestions.SuggestionStateProvider");
     XposedBridge.hookMethod(provider.getDeclaredMethod("call", String.class, String.class, Bundle.class), new XC_MethodHook() {
       @Override protected void beforeHookedMethod(MethodHookParam p) {
+        if (BUILD_ID.equals(p.args[0])) {  // for hookIndex; anyone may know
+          Bundle b = new Bundle();
+          b.putString(BUILD_ID, BuildId.ID);
+          p.setResult(b);
+          return;
+        }
         boolean gpu = GPU_MODE.equals(p.args[0]);
         if (!gpu && !USB_DEBUGGING.equals(p.args[0])) return;
         Bundle result = new Bundle();
@@ -345,10 +445,10 @@ public final class Hook implements IXposedHookLoadPackage {
           ContentProvider self = (ContentProvider) p.thisObject;
           if (!"com.q25.settings".equals(self.getCallingPackage())) return;  // Android checks that the name is the caller's
           String value = (String) p.args[1];
-          if (!(gpu ? Set.of(GPU_DEFAULT, GPU_PERFORMANCE) : Set.of("0", "1")).contains(value)) return;
+          if (!(gpu ? Set.of(GpuMode.DEFAULT, GpuMode.PERFORMANCE) : Set.of("0", "1")).contains(value)) return;
           id = Binder.clearCallingIdentity();  // change it as Settings, not as the tiles' app
           cleared = true;
-          if (gpu) setGpuMode(self.getContext(), value);
+          if (gpu) setGpuMode(self.getContext().getContentResolver(), value);
           else Settings.Global.putString(self.getContext().getContentResolver(), Settings.Global.ADB_ENABLED, value);
           result.putBoolean((String) p.args[0], true);
         } catch (Throwable t) { log("not changed by a tile: " + t); }
@@ -357,11 +457,19 @@ public final class Hook implements IXposedHookLoadPackage {
     });
   }
 
-  private static void setGpuMode(Context c, String mode) throws Exception {
-    try (FileOutputStream out = new FileOutputStream(GPU_FLOOR)) {
-      out.write((GPU_PERFORMANCE.equals(mode) ? "19" : "37").getBytes());
+  /** Returns once the KernelSU module has set the mode, and throws if it hasn't. Not for the main thread. */
+  private static synchronized void setGpuMode(ContentResolver r, String mode) throws Exception {
+    if (GpuMode.current(r) == null) throw new IllegalStateException("the KernelSU module is not running");
+    Class<?> properties = Class.forName("android.os.SystemProperties");
+    Method set = properties.getMethod("set", String.class, String.class);
+    String old = (String) properties.getMethod("get", String.class).invoke(null, GPU_CHOICE);
+    set.invoke(null, GPU_CHOICE, mode);
+    for (int i = 0; i < 80; i++) {  // 4 seconds; it takes a fraction of one
+      if (mode.equals(GpuMode.current(r))) return;
+      Thread.sleep(50);
     }
-    Settings.Global.putString(c.getContentResolver(), GPU_MODE, mode);  // read by ksu-module/service.sh
+    set.invoke(null, GPU_CHOICE, old);
+    throw new IllegalStateException("the KernelSU module did not set it");
   }
 
   private static String capitalized(String s) {
@@ -583,8 +691,8 @@ public final class Hook implements IXposedHookLoadPackage {
 
   /**
    * The search app reads Settings' XML files itself and keeps the texts in a database, so it needs the new names too.
-   * It rebuilds the database when the versions of the apps in it change. This module's names count as one more version,
-   * so they are picked up once, and the old names come back if the module is turned off.
+   * It rebuilds the database when the versions of the apps in it change. This module's build ID, which build.sh makes
+   * from the source, counts as one more version, so every change is picked up once, and the old names come back if the module is turned off.
    */
   private static void hookIndex(ClassLoader cl) throws Exception {
     Class<?> xml = cl.loadClass(SEARCH_PKG + ".search.indexing.XmlParserUtils");
@@ -630,9 +738,20 @@ public final class Hook implements IXposedHookLoadPackage {
     try { hookDuraSpeed(cl, row); } catch (Throwable t) { log("DuraSpeed not added to search: " + t); }
     XposedBridge.hookMethod(versions, new XC_MethodHook() {
       @Override protected void afterHookedMethod(MethodHookParam p) {
-        p.setResult(p.getResult() + ",com.q25.settings:" + NAMES_VERSION);
+        p.setResult(p.getResult() + ",com.q25.settings:" + BuildId.ID + "/" + buildInSettings((Context) p.args[0]));
       }
     });
+  }
+
+  /**
+   * The build of this module that Settings runs. After an update that can be the old one for a while, without the new
+   * rows. As a part of the version, it makes search read Settings again once the new one runs.
+   */
+  private static String buildInSettings(Context c) {
+    try {
+      Bundle b = c.getContentResolver().call(Uri.parse("content://" + TILE_PROVIDER), BUILD_ID, null, null);
+      return b == null ? "none" : b.getString(BUILD_ID, "none");
+    } catch (Throwable t) { logOnce("build in Settings: " + t); return "none"; }
   }
 
   /** DuraSpeed is an app of its own that gives search nothing to index, so this adds a row for it. */
