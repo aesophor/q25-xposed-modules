@@ -11,8 +11,8 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 
 /**
- * Starts assets/gpu-mode.sh as root, after a restart of the phone and whenever Settings or the tile finds it not running.
- * Needs superuser for this app. A second copy of the script ends itself.
+ * Starts assets/gpu-mode.sh as root: after a restart, after an update of this app, at every change of the mode, and when
+ * Settings or the tile finds it not running. Needs superuser for this app. A second copy of the script ends itself.
  */
 public final class GpuModeStarter extends BroadcastReceiver {
   /** From Settings, or from this app. Not exported: other apps can't send it. */
@@ -28,7 +28,7 @@ public final class GpuModeStarter extends BroadcastReceiver {
         File f = new File(c.getFilesDir(), "gpu-mode.sh");
         try (InputStream in = c.getAssets().open("gpu-mode.sh"); FileOutputStream out = new FileOutputStream(f)) { in.transferTo(out); }
         // The shell gets the text, not the file, which the next start writes again. It is read before su returns.
-        Process p = new ProcessBuilder("su", "-c", "S=$(cat " + f + "); setsid sh -c \"$S\" </dev/null >/dev/null 2>&1 &").start();
+        Process p = new ProcessBuilder("su", "-c", "S=$(cat " + f + "); BUILD=" + BuildId.ID + " setsid sh -c \"$S\" </dev/null >/dev/null 2>&1 &").start();
         p.getOutputStream().close();
         int code = p.waitFor();
         if (code != 0) Log.w("Q25Settings", "GPU mode not started: su returned " + code);

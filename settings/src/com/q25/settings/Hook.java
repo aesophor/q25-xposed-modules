@@ -101,6 +101,8 @@ public final class Hook implements IXposedHookLoadPackage {
   private static final Map<Object, WeakReference<Toolbar>> flat = Collections.synchronizedMap(new WeakHashMap<>());
   private static final ThreadLocal<String> indexedPage = new ThreadLocal<>();  // class of the page being indexed
   private static final ExecutorService gpuWorker = Executors.newSingleThreadExecutor();  // one change after the other
+  private static final Set<Object> gpuRows = Collections.newSetFromMap(new WeakHashMap<>());  // on open pages; main thread only
+  private static boolean gpuWatched;
   private static boolean installed;
   private static volatile Bitmap smallPhoto;  // what the search page gets; null until loaded, or if there is no photo
   private static volatile boolean photoLoaded;
@@ -381,8 +383,6 @@ public final class Hook implements IXposedHookLoadPackage {
   private static Object gpuModeRow(ClassLoader cl, Context c) throws Exception {
     Class<?> list = cl.loadClass("androidx.preference.ListPreference");
     Class<?> listener = cl.loadClass("androidx.preference.Preference$OnPreferenceChangeListener");
-    Method setValue = list.getMethod("setValue", String.class), setSummary = list.getMethod("setSummary", CharSequence.class);
-    Method setEnabled = list.getMethod("setEnabled", boolean.class);
     CharSequence[] labels = {"Default", "Performance"}, values = {GpuMode.DEFAULT, GpuMode.PERFORMANCE};
     Object row = list.getConstructor(Context.class).newInstance(c);
     list.getMethod("setPersistent", boolean.class).invoke(row, false);
@@ -392,24 +392,15 @@ public final class Hook implements IXposedHookLoadPackage {
 
     Context app = c.getApplicationContext();
     ContentResolver resolver = app.getContentResolver();
-    WeakReference<Object> weak = new WeakReference<>(row);
     Handler main = new Handler(Looper.getMainLooper());
-    // Shows what is really set, also when the tile changes it while the page is open.
-    ContentObserver show = new ContentObserver(main) {
-      @Override public void onChange(boolean self) {
-        Object r = weak.get();
-        if (r == null) { resolver.unregisterContentObserver(this); return; }  // the page is gone
-        try {
-          String mode = GpuMode.current(resolver);
-          if (mode != null) setValue.invoke(r, mode);
-          setEnabled.invoke(r, mode != null);
-          setSummary.invoke(r, GpuMode.failed(resolver) ? "Could not set the GPU clock" : mode == null ? "Allow root for Q25 Settings in KernelSU, then open this page again"
-              : mode.equals(GpuMode.PERFORMANCE) ? "Performance: runs at 767 MHz or higher" : "Default: runs at 390 MHz or higher");
-        } catch (Throwable t) { logOnce("GPU mode row: " + t); }
-      }
-    };
-    resolver.registerContentObserver(GpuMode.STATE_URI, false, show);
-    show.onChange(true);
+    if (!gpuWatched) {  // once: Settings keeps running after the page is closed
+      resolver.registerContentObserver(GpuMode.STATE_URI, false, new ContentObserver(main) {
+        @Override public void onChange(boolean self) { for (Object r : new ArrayList<>(gpuRows)) showGpuMode(resolver, r); }
+      });
+      gpuWatched = true;
+    }
+    gpuRows.add(row);
+    showGpuMode(resolver, row);
     if (GpuMode.current(resolver) == null) GpuModeStarter.start(app);  // the row changes once it runs
     Object onChange = Proxy.newProxyInstance(cl, new Class<?>[] {listener}, (self, m, args) -> {
       switch (m.getName()) {
@@ -429,6 +420,19 @@ public final class Hook implements IXposedHookLoadPackage {
     });
     list.getMethod("setOnPreferenceChangeListener", listener).invoke(row, onChange);
     return row;
+  }
+
+  /** Shows what is really set, also when the tile changes it while the page is open. */
+  private static void showGpuMode(ContentResolver r, Object row) {
+    try {
+      String mode = GpuMode.current(r);
+      Class<?> c = row.getClass();
+      if (mode != null) c.getMethod("setValue", String.class).invoke(row, mode);
+      c.getMethod("setEnabled", boolean.class).invoke(row, mode != null);
+      c.getMethod("setSummary", CharSequence.class).invoke(row, GpuMode.failed(r) ? "Could not set the GPU clock"
+          : mode == null ? "Allow root for Q25 Settings in KernelSU, then open this page again"
+          : mode.equals(GpuMode.PERFORMANCE) ? "Performance: runs at 767 MHz or higher" : "Default: runs at 390 MHz or higher");
+    } catch (Throwable t) { logOnce("GPU mode row: " + t); }
   }
 
   /** Lets GpuModeTile and UsbDebuggingTile, and no other app, change their settings. */

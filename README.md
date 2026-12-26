@@ -52,3 +52,5 @@ Part of the Settings module: **Q25 Hardware Settings > GPU mode**, and a quick s
 Performance applies to every app and uses more battery. The kernel's heat and battery limits still come first.
 
 It needs root: in KernelSU, allow superuser for **Q25 Settings**. Nothing else to install.
+
+Before you turn the module off, choose Default: the app keeps setting the last mode at every start.

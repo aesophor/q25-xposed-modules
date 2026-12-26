@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.q25.settings" android:versionCode="14" android:versionName="1.5.2">
+    package="com.q25.settings" android:versionCode="15" android:versionName="1.5.3">
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <queries><package android:name="com.android.settings" /></queries>
@@ -11,7 +11,10 @@
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
         <receiver android:name=".GpuModeStarter" android:exported="false">
-            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
         </receiver>
         <service android:name=".GpuModeTile" android:label="GPU mode" android:icon="@drawable/ic_gpu" android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
