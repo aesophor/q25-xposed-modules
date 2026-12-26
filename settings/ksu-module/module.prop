@@ -1,0 +1,6 @@
+id=q25_gpu_mode
+name=Q25 GPU Mode
+version=1.0
+versionCode=1
+author=aesophor
+description=Lets Settings > Q25 Hardware Settings > GPU mode set the lowest GPU clock, and sets it again after a restart. No mounts.

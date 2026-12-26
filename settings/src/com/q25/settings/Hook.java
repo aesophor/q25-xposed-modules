@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.PendingIntent;
 import android.content.ComponentName;
+import android.content.ContentProvider;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
@@ -21,10 +22,12 @@ import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.UserManager;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.TypedValue;
@@ -42,6 +45,8 @@ import android.widget.Toolbar;
 
 import org.xmlpull.v1.XmlPullParser;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -70,11 +75,17 @@ public final class Hook implements IXposedHookLoadPackage {
   private static final String EXTRA_PHOTO = "com.q25.settings.photo", EXTRA_ACCOUNT = "com.q25.settings.account";
   private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
   // String names in Settings, and what they say instead. Change NAMES_VERSION along with these.
-  private static final String HARDWARE = "keyboard_function_settings", HARDWARE_SUBTITLE = "Trackpad, keyboard wakeup";
+  private static final String HARDWARE = "keyboard_function_settings", HARDWARE_SUBTITLE = "Trackpad, keyboard wakeup, GPU mode";
   private static final Map<String, String> NAMES = Map.of(HARDWARE, "Q25 Hardware Settings", "keyboard_mode_settings", "Trackpad mode");
   private static final String DURASPEED = "com.mediatek.duraspeed", DURASPEED_SUBTITLE = "Background app limits";
   private static final String HARDWARE_PAGE_KEY = "q25_hardware_page";
-  private static final int NAMES_VERSION = 5;
+  // The lowest GPU clock, as an index into the kernel's table: 37 is 390 MHz, the lowest there is, and 19 is 767 MHz.
+  // Heat and battery limits still come first. ksu-module/ lets Settings write it, and sets it again after a restart.
+  private static final File GPU_FLOOR = new File("/sys/kernel/ged/hal/custom_boost_gpu_freq");
+  static final String GPU_MODE = "q25_gpu_mode", GPU_DEFAULT = "default", GPU_PERFORMANCE = "performance";
+  static final String USB_DEBUGGING = "q25_usb_debugging";
+  static final String TILE_PROVIDER = PKG + ".suggestions.status";  // a provider of Settings that other apps may call
+  private static final int NAMES_VERSION = 6;
   private static final int AVATAR_DP = 40;
   private static final int BAR_DP = 44;  // both search bars; 52dp and 48dp in the stock layouts
   private static final int TITLE_BAR_DP = 64;  // sub-pages
@@ -115,6 +126,8 @@ public final class Hook implements IXposedHookLoadPackage {
       } catch (Throwable t) { log("install failed: " + t); }
       try { hookSubPages(lp.classLoader); } catch (Throwable t) { log("sub-pages not hooked: " + t); }
       try { hookNames(lp.classLoader); } catch (Throwable t) { log("names not hooked: " + t); }
+      try { hookGpuMode(lp.classLoader); } catch (Throwable t) { log("GPU mode not added: " + t); }
+      try { hookTiles(lp.classLoader); } catch (Throwable t) { log("tiles not hooked: " + t); }
       try { hookComposePages(lp.classLoader); } catch (Throwable t) { log("Compose pages not hooked: " + t); }
     }
   }
@@ -260,6 +273,95 @@ public final class Hook implements IXposedHookLoadPackage {
         } catch (Throwable t) { logOnce("About phone order: " + t); }
       }
     });
+  }
+
+  /** Adds "GPU mode" to the hardware page, second, between the trackpad mode and the wakeup switch. */
+  private static void hookGpuMode(ClassLoader cl) throws Exception {
+    Class<?> page = cl.loadClass(PKG + ".keyboard.KeyboardFunctionSettings");
+    Class<?> preference = cl.loadClass("androidx.preference.Preference"), list = cl.loadClass("androidx.preference.ListPreference");
+    Class<?> listener = cl.loadClass("androidx.preference.Preference$OnPreferenceChangeListener");
+    Method getScreen = page.getMethod("getPreferenceScreen"), getContext = preference.getMethod("getContext");
+    Class<?> screenGroup = cl.loadClass("androidx.preference.PreferenceGroup");
+    Method add = screenGroup.getMethod("addPreference", preference);
+    Method find = screenGroup.getMethod("findPreference", CharSequence.class), setOrder = preference.getMethod("setOrder", int.class);
+    Method setSummary = list.getMethod("setSummary", CharSequence.class);
+    CharSequence[] labels = {"Default", "Performance"}, values = {GPU_DEFAULT, GPU_PERFORMANCE};
+    String[] subtitles = {"Default: runs at 390 MHz or higher", "Performance: runs at 767 MHz or higher"};
+    XposedBridge.hookAllMethods(cl.loadClass(PKG + ".dashboard.DashboardFragment"), "onCreatePreferences", new XC_MethodHook() {
+      @Override protected void afterHookedMethod(MethodHookParam p) {
+        if (!page.isInstance(p.thisObject)) return;
+        try {
+          Object screen = getScreen.invoke(p.thisObject);
+          Context c = (Context) getContext.invoke(screen);
+          boolean performance = GPU_PERFORMANCE.equals(Settings.Global.getString(c.getContentResolver(), GPU_MODE));
+          boolean allowed = GPU_FLOOR.canWrite();
+          Object row = list.getConstructor(Context.class).newInstance(c);
+          list.getMethod("setKey", String.class).invoke(row, GPU_MODE);
+          list.getMethod("setPersistent", boolean.class).invoke(row, false);
+          list.getMethod("setTitle", CharSequence.class).invoke(row, "GPU mode");
+          list.getMethod("setDialogTitle", CharSequence.class).invoke(row, "GPU mode");
+          list.getMethod("setEntries", CharSequence[].class).invoke(row, (Object) labels);
+          list.getMethod("setEntryValues", CharSequence[].class).invoke(row, (Object) values);
+          list.getMethod("setValue", String.class).invoke(row, performance ? GPU_PERFORMANCE : GPU_DEFAULT);
+          list.getMethod("setEnabled", boolean.class).invoke(row, allowed);
+          setSummary.invoke(row, allowed ? subtitles[performance ? 1 : 0] : "Needs the Q25 GPU Mode module in KernelSU");
+          Object onChange = Proxy.newProxyInstance(cl, new Class<?>[] {listener}, (self, m, args) -> {
+            switch (m.getName()) {
+              case "onPreferenceChange":
+                try {
+                  setGpuMode(c, (String) args[1]);
+                  setSummary.invoke(row, subtitles[GPU_PERFORMANCE.equals(args[1]) ? 1 : 0]);
+                  return true;
+                } catch (Throwable t) { log("GPU mode not changed: " + t); return false; }
+              case "equals": return self == args[0];
+              case "hashCode": return System.identityHashCode(self);
+              default: return "Q25Settings GPU mode";
+            }
+          });
+          list.getMethod("setOnPreferenceChangeListener", listener).invoke(row, onChange);
+          Object wakeUp = find.invoke(screen, "wake_up");
+          if (wakeUp != null) {  // the page's own two rows are numbers 0 and 1; without this one, GPU mode goes last
+            setOrder.invoke(wakeUp, 2);
+            setOrder.invoke(row, 1);
+          }
+          add.invoke(screen, row);
+        } catch (Throwable t) { logOnce("GPU mode: " + t); }
+      }
+    });
+  }
+
+  /** Lets GpuModeTile and UsbDebuggingTile, and no other app, change their settings. */
+  private static void hookTiles(ClassLoader cl) throws Exception {
+    Class<?> provider = cl.loadClass(PKG + ".dashboard.suggestions.SuggestionStateProvider");
+    XposedBridge.hookMethod(provider.getDeclaredMethod("call", String.class, String.class, Bundle.class), new XC_MethodHook() {
+      @Override protected void beforeHookedMethod(MethodHookParam p) {
+        boolean gpu = GPU_MODE.equals(p.args[0]);
+        if (!gpu && !USB_DEBUGGING.equals(p.args[0])) return;
+        Bundle result = new Bundle();
+        p.setResult(result);
+        long id = 0;
+        boolean cleared = false;
+        try {
+          ContentProvider self = (ContentProvider) p.thisObject;
+          if (!"com.q25.settings".equals(self.getCallingPackage())) return;  // Android checks that the name is the caller's
+          String value = (String) p.args[1];
+          if (!(gpu ? Set.of(GPU_DEFAULT, GPU_PERFORMANCE) : Set.of("0", "1")).contains(value)) return;
+          id = Binder.clearCallingIdentity();  // change it as Settings, not as the tiles' app
+          cleared = true;
+          if (gpu) setGpuMode(self.getContext(), value);
+          else Settings.Global.putString(self.getContext().getContentResolver(), Settings.Global.ADB_ENABLED, value);
+          result.putBoolean((String) p.args[0], true);
+        } catch (Throwable t) { log("not changed by a tile: " + t); }
+        finally { if (cleared) Binder.restoreCallingIdentity(id); }
+      }
+    });
+  }
+
+  private static void setGpuMode(Context c, String mode) throws Exception {
+    try (FileOutputStream out = new FileOutputStream(GPU_FLOOR)) {
+      out.write((GPU_PERFORMANCE.equals(mode) ? "19" : "37").getBytes());
+    }
+    Settings.Global.putString(c.getContentResolver(), GPU_MODE, mode);  // read by ksu-module/service.sh
   }
 
   private static String capitalized(String s) {

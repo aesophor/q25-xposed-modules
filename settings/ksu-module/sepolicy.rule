@@ -1,0 +1,2 @@
+allow system_app sysfs_ged dir search
+allow system_app sysfs_ged file { open read write getattr }

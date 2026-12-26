@@ -17,4 +17,6 @@ javac --release 11 -cp "$JAR:build/stubs" -d build/classes $(find src -name '*.j
 "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 "$BT/apksigner" sign --v4-signing-enabled false --ks "$KS" --ks-key-alias androiddebugkey \
   --ks-pass pass:android --key-pass pass:android --out build/q25-settings.apk build/aligned.apk
-ls -l build/q25-settings.apk
+# "GPU mode" also needs this. Install: ksud module install q25-gpu-mode.zip, as root, then restart.
+(cd ksu-module && zip -q ../build/q25-gpu-mode.zip module.prop sepolicy.rule service.sh)
+ls -l build/q25-settings.apk build/q25-gpu-mode.zip

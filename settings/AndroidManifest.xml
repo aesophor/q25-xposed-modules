@@ -1,12 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.q25.settings" android:versionCode="7" android:versionName="1.2.3">
+    package="com.q25.settings" android:versionCode="9" android:versionName="1.4.0">
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+    <queries><package android:name="com.android.settings" /></queries>
     <application android:label="Q25 Settings" android:hasCode="true">
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription"
             android:value="Settings home: your profile photo next to the title, without the empty space above. Tap it for your Google Account. Matching rounded search bars. Sub-pages: a one-row title." />
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+        <service android:name=".GpuModeTile" android:label="GPU mode" android:icon="@drawable/ic_gpu" android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+        <service android:name=".UsbDebuggingTile" android:label="USB debugging" android:icon="@drawable/ic_usb_debugging"
+            android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
     </application>
 </manifest>
