@@ -17,5 +17,7 @@ public final class GpuModeTile extends SwitchTile {
   @Override Uri uri() { return GpuMode.STATE_URI; }
   @Override String name() { return Hook.GPU_MODE; }
   @Override String value(boolean on) { return on ? GpuMode.PERFORMANCE : GpuMode.DEFAULT; }
-  @Override String subtitle(Boolean on) { return on == null ? "Needs root" : on ? "Performance" : "Default"; }
+  @Override String subtitle(Boolean on) {
+    return on == null ? GpuMode.failed(getContentResolver()) ? "Could not set" : "Needs root" : on ? "Performance" : "Default";
+  }
 }

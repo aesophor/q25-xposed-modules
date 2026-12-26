@@ -24,17 +24,17 @@ public final class GpuModeStarter extends BroadcastReceiver {
   @Override public void onReceive(Context c, Intent i) {
     PendingResult result = goAsync();
     new Thread(() -> {
-      try {
+      synchronized (GpuModeStarter.class) { try {  // one at a time: they write the same file
         File f = new File(c.getFilesDir(), "gpu-mode.sh");
         try (InputStream in = c.getAssets().open("gpu-mode.sh"); FileOutputStream out = new FileOutputStream(f)) { in.transferTo(out); }
-        // The shell gets the text, not the file, which an update of this app may replace while it runs.
-        Process p = new ProcessBuilder("su", "-c", "setsid sh -c \"$(cat " + f + ")\" </dev/null >/dev/null 2>&1 &").start();
+        // The shell gets the text, not the file, which the next start writes again. It is read before su returns.
+        Process p = new ProcessBuilder("su", "-c", "S=$(cat " + f + "); setsid sh -c \"$S\" </dev/null >/dev/null 2>&1 &").start();
         p.getOutputStream().close();
         int code = p.waitFor();
         if (code != 0) Log.w("Q25Settings", "GPU mode not started: su returned " + code);
       } catch (Exception e) {
         Log.w("Q25Settings", "GPU mode not started, no root? " + e);
-      } finally { result.finish(); }
+      } finally { result.finish(); } }
     }, "q25-gpu-mode-start").start();
   }
 }

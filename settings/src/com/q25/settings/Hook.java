@@ -62,6 +62,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -95,8 +97,10 @@ public final class Hook implements IXposedHookLoadPackage {
   private static final int BAR_DP = 44;  // both search bars; 52dp and 48dp in the stock layouts
   private static final int TITLE_BAR_DP = 64;  // sub-pages
   private static final Set<String> logged = ConcurrentHashMap.newKeySet();
-  private static final Map<Object, Toolbar> flat = Collections.synchronizedMap(new WeakHashMap<>());  // changed headers
+  // Changed headers. The toolbar is in the header, so a strong reference to it would keep the whole page in memory.
+  private static final Map<Object, WeakReference<Toolbar>> flat = Collections.synchronizedMap(new WeakHashMap<>());
   private static final ThreadLocal<String> indexedPage = new ThreadLocal<>();  // class of the page being indexed
+  private static final ExecutorService gpuWorker = Executors.newSingleThreadExecutor();  // one change after the other
   private static boolean installed;
   private static volatile Bitmap smallPhoto;  // what the search page gets; null until loaded, or if there is no photo
   private static volatile boolean photoLoaded;
@@ -151,7 +155,8 @@ public final class Hook implements IXposedHookLoadPackage {
     int m = XposedBridge.hookAllMethods(header, "setTitle", new XC_MethodHook() {
       @Override protected void afterHookedMethod(MethodHookParam p) {
         try {
-          Toolbar bar = flat.get(p.thisObject);
+          WeakReference<Toolbar> known = flat.get(p.thisObject);
+          Toolbar bar = known == null ? null : known.get();
           if (bar != null) setTitle(bar, (CharSequence) p.args[0]);
         } catch (Throwable t) { logOnce("sub-page title: " + t); }
       }
@@ -193,7 +198,7 @@ public final class Hook implements IXposedHookLoadPackage {
     bar.setContentInsetStartWithNavigation(dp(x, 72));  // in line with the text of a list with icons
     // Lists draw past their own bounds here; the gray band used to cover that.
     if (header.getParent().getParent() instanceof ViewGroup) ((ViewGroup) header.getParent().getParent()).setClipChildren(true);
-    flat.put(header, bar);
+    flat.put(header, new WeakReference<>(bar));
     setTitle(bar, title);
   }
 
@@ -385,7 +390,8 @@ public final class Hook implements IXposedHookLoadPackage {
     list.getMethod("setEntries", CharSequence[].class).invoke(row, (Object) labels);
     list.getMethod("setEntryValues", CharSequence[].class).invoke(row, (Object) values);
 
-    ContentResolver resolver = c.getApplicationContext().getContentResolver();
+    Context app = c.getApplicationContext();
+    ContentResolver resolver = app.getContentResolver();
     WeakReference<Object> weak = new WeakReference<>(row);
     Handler main = new Handler(Looper.getMainLooper());
     // Shows what is really set, also when the tile changes it while the page is open.
@@ -397,24 +403,24 @@ public final class Hook implements IXposedHookLoadPackage {
           String mode = GpuMode.current(resolver);
           if (mode != null) setValue.invoke(r, mode);
           setEnabled.invoke(r, mode != null);
-          setSummary.invoke(r, mode == null ? "Allow root for Q25 Settings in KernelSU, then open this page again"
+          setSummary.invoke(r, GpuMode.failed(resolver) ? "Could not set the GPU clock" : mode == null ? "Allow root for Q25 Settings in KernelSU, then open this page again"
               : mode.equals(GpuMode.PERFORMANCE) ? "Performance: runs at 767 MHz or higher" : "Default: runs at 390 MHz or higher");
         } catch (Throwable t) { logOnce("GPU mode row: " + t); }
       }
     };
-    show.onChange(true);
-    if (GpuMode.current(resolver) == null) GpuModeStarter.start(c);  // the row changes once it runs
     resolver.registerContentObserver(GpuMode.STATE_URI, false, show);
+    show.onChange(true);
+    if (GpuMode.current(resolver) == null) GpuModeStarter.start(app);  // the row changes once it runs
     Object onChange = Proxy.newProxyInstance(cl, new Class<?>[] {listener}, (self, m, args) -> {
       switch (m.getName()) {
         case "onPreferenceChange":
           String mode = (String) args[1];
-          new Thread(() -> {
-            try { setGpuMode(resolver, mode); } catch (Throwable t) {
+          gpuWorker.execute(() -> {
+            try { setGpuMode(app, mode); } catch (Throwable t) {
               log("GPU mode not changed: " + t);
               main.post(() -> Toast.makeText(c, "GPU mode not changed", Toast.LENGTH_LONG).show());
             }
-          }, "q25-gpu-mode").start();
+          });
           return false;  // the observer changes the row, once it is done
         case "equals": return self == args[0];
         case "hashCode": return System.identityHashCode(self);
@@ -449,7 +455,7 @@ public final class Hook implements IXposedHookLoadPackage {
           if (!(gpu ? Set.of(GpuMode.DEFAULT, GpuMode.PERFORMANCE) : Set.of("0", "1")).contains(value)) return;
           id = Binder.clearCallingIdentity();  // change it as Settings, not as the tiles' app
           cleared = true;
-          if (gpu) setGpuMode(self.getContext().getContentResolver(), value);
+          if (gpu) setGpuMode(self.getContext(), value);
           else Settings.Global.putString(self.getContext().getContentResolver(), Settings.Global.ADB_ENABLED, value);
           result.putBoolean((String) p.args[0], true);
         } catch (Throwable t) { log("not changed by a tile: " + t); }
@@ -459,17 +465,18 @@ public final class Hook implements IXposedHookLoadPackage {
   }
 
   /** Returns once gpu-mode.sh has set the mode, and throws if it hasn't. Not for the main thread. */
-  private static synchronized void setGpuMode(ContentResolver r, String mode) throws Exception {
-    if (GpuMode.current(r) == null) throw new IllegalStateException("gpu-mode.sh is not running");
+  private static synchronized void setGpuMode(Context c, String mode) throws Exception {
+    ContentResolver r = c.getContentResolver();
     Class<?> properties = Class.forName("android.os.SystemProperties");
     Method set = properties.getMethod("set", String.class, String.class);
     String old = (String) properties.getMethod("get", String.class).invoke(null, GPU_CHOICE);
     set.invoke(null, GPU_CHOICE, mode);
-    for (int i = 0; i < 80; i++) {  // 4 seconds; it takes a fraction of one
+    GpuModeStarter.start(c);  // in case Android killed the script: what it reported would still be there. A running one ignores it
+    for (int i = 0; i < 100; i++) {  // 5 seconds; it takes a fraction of one
       if (mode.equals(GpuMode.current(r))) return;
       Thread.sleep(50);
     }
-    set.invoke(null, GPU_CHOICE, old);
+    set.invoke(null, GPU_CHOICE, old.isEmpty() ? GpuMode.DEFAULT : old);
     throw new IllegalStateException("gpu-mode.sh did not set it");
   }
 

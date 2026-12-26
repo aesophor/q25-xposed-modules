@@ -18,5 +18,10 @@ final class GpuMode {
     return mode.equals(DEFAULT) || mode.equals(PERFORMANCE) ? mode : null;
   }
 
+  /** Whether the script ran since the phone started, but could not set the clock. */
+  static boolean failed(ContentResolver r) {
+    return ("failed@" + Settings.Global.getString(r, Settings.Global.BOOT_COUNT)).equals(Settings.Global.getString(r, STATE));
+  }
+
   private GpuMode() {}
 }
