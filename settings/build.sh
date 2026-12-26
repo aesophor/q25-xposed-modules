@@ -9,7 +9,7 @@ KS=${KEYSTORE:-../../keys/q25.keystore}
 command rm -rf build
 mkdir -p build/stubs build/classes build/dex build/gen
 # Changes with the source. Settings' search reads everything again when it does (Hook.hookIndex).
-ID=$(find src AndroidManifest.xml -type f ! -name .DS_Store | LC_ALL=C sort | xargs shasum | shasum | cut -c1-12)
+ID=$(find src assets AndroidManifest.xml -type f ! -name .DS_Store | LC_ALL=C sort | xargs shasum | shasum | cut -c1-12)
 echo "package com.q25.settings; final class BuildId { static final String ID = \"$ID\"; }" > build/gen/BuildId.java
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -A assets -o build/unsigned.apk build/res.zip
@@ -20,6 +20,4 @@ javac --release 11 -cp "$JAR:build/stubs" -d build/classes $(find src build/gen 
 "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 "$BT/apksigner" sign --v4-signing-enabled false --ks "$KS" --ks-key-alias androiddebugkey \
   --ks-pass pass:android --key-pass pass:android --out build/q25-settings.apk build/aligned.apk
-# "GPU mode" also needs this. Install: ksud module install q25-gpu-mode.zip, as root, then restart.
-(cd ksu-module && zip -q ../build/q25-gpu-mode.zip module.prop service.sh)
-ls -l build/q25-settings.apk build/q25-gpu-mode.zip
+ls -l build/q25-settings.apk

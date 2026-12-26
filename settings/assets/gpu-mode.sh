@@ -1,11 +1,14 @@
 #!/system/bin/sh
-# Sets the lowest GPU clock to what is chosen in Settings, at every start and at every change. Settings may not write the
+# Started as root by GpuModeStarter. Sets the lowest GPU clock to what is chosen in Settings, at every start and at every change. Settings may not write the
 # clock itself: it leaves the choice in a property, and reads from q25_gpu_state what was really set. The state has the
 # number of this start in it, so one from before a restart doesn't count.
 PATH=$PATH:/data/adb/ksu/bin:/data/adb/magisk
 FLOOR=/sys/kernel/ged/hal/custom_boost_gpu_freq
 CLOCKS=/proc/gpufreqv2/gpu_working_opp_table
 CHOICE=persist.sys.q25_gpu_mode
+
+exec 9>/dev/q25_gpu_mode.lock
+flock -n 9 || exit 0  # already running
 
 until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done
 BOOT=$(settings get global boot_count)
@@ -21,5 +24,5 @@ while :; do
   echo "$line" > $FLOOR
   [ -n "$line" ] && [ "$(cat $FLOOR)" = "$line" ] || mode=failed
   settings put global q25_gpu_state "$mode@$BOOT"
-  resetprop -w $CHOICE "$choice" >/dev/null || sleep 5  # sleeps until the choice is another one
+  resetprop -w $CHOICE "$choice" >/dev/null 9>&- || sleep 5  # sleeps until the choice is another one
 done

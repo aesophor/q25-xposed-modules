@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.q25.settings" android:versionCode="11" android:versionName="1.4.2">
+    package="com.q25.settings" android:versionCode="12" android:versionName="1.5.0">
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <queries><package android:name="com.android.settings" /></queries>
     <application android:label="Q25 Settings" android:hasCode="true">
         <meta-data android:name="xposedmodule" android:value="true" />
@@ -9,6 +10,9 @@
             android:value="Settings home: your profile photo next to the title, without the empty space above. Tap it for your Google Account. Matching rounded search bars. Sub-pages: a one-row title. A GPU mode in Q25 Hardware Settings, and quick settings tiles for it and USB debugging." />
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+        <receiver android:name=".GpuModeStarter" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
+        </receiver>
         <service android:name=".GpuModeTile" android:label="GPU mode" android:icon="@drawable/ic_gpu" android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>

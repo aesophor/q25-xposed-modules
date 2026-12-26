@@ -85,7 +85,7 @@ public final class Hook implements IXposedHookLoadPackage {
   private static final Map<String, String> NAMES = Map.of(HARDWARE, "Q25 Hardware Settings", "keyboard_mode_settings", "Trackpad mode");
   private static final String DURASPEED = "com.mediatek.duraspeed", DURASPEED_SUBTITLE = "Background app limits";
   private static final String HARDWARE_PAGE_KEY = "q25_hardware_page";
-  // The GPU mode that is asked for. ksu-module/service.sh waits for a change of the property and sets the clock.
+  // The GPU mode that is asked for. assets/gpu-mode.sh waits for a change of the property and sets the clock.
   static final String GPU_MODE = "q25_gpu_mode";
   private static final String GPU_CHOICE = "persist.sys.q25_gpu_mode";
   static final String USB_DEBUGGING = "q25_usb_debugging";
@@ -397,12 +397,13 @@ public final class Hook implements IXposedHookLoadPackage {
           String mode = GpuMode.current(resolver);
           if (mode != null) setValue.invoke(r, mode);
           setEnabled.invoke(r, mode != null);
-          setSummary.invoke(r, mode == null ? "Needs the Q25 GPU Mode module in KernelSU"
+          setSummary.invoke(r, mode == null ? "Allow root for Q25 Settings in KernelSU, then open this page again"
               : mode.equals(GpuMode.PERFORMANCE) ? "Performance: runs at 767 MHz or higher" : "Default: runs at 390 MHz or higher");
         } catch (Throwable t) { logOnce("GPU mode row: " + t); }
       }
     };
     show.onChange(true);
+    if (GpuMode.current(resolver) == null) GpuModeStarter.start(c);  // the row changes once it runs
     resolver.registerContentObserver(GpuMode.STATE_URI, false, show);
     Object onChange = Proxy.newProxyInstance(cl, new Class<?>[] {listener}, (self, m, args) -> {
       switch (m.getName()) {
@@ -457,9 +458,9 @@ public final class Hook implements IXposedHookLoadPackage {
     });
   }
 
-  /** Returns once the KernelSU module has set the mode, and throws if it hasn't. Not for the main thread. */
+  /** Returns once gpu-mode.sh has set the mode, and throws if it hasn't. Not for the main thread. */
   private static synchronized void setGpuMode(ContentResolver r, String mode) throws Exception {
-    if (GpuMode.current(r) == null) throw new IllegalStateException("the KernelSU module is not running");
+    if (GpuMode.current(r) == null) throw new IllegalStateException("gpu-mode.sh is not running");
     Class<?> properties = Class.forName("android.os.SystemProperties");
     Method set = properties.getMethod("set", String.class, String.class);
     String old = (String) properties.getMethod("get", String.class).invoke(null, GPU_CHOICE);
@@ -469,7 +470,7 @@ public final class Hook implements IXposedHookLoadPackage {
       Thread.sleep(50);
     }
     set.invoke(null, GPU_CHOICE, old);
-    throw new IllegalStateException("the KernelSU module did not set it");
+    throw new IllegalStateException("gpu-mode.sh did not set it");
   }
 
   private static String capitalized(String s) {
