@@ -8,7 +8,7 @@ CLOCKS=/proc/gpufreqv2/gpu_working_opp_table
 CHOICE=persist.sys.q25_gpu_mode
 
 exec 9>/dev/q25_gpu_mode.lock
-flock -n 9 || exit 0  # already running
+flock -n 9 9>&9 || exit 0  # already running. Android's shell closes 9 for commands that don't ask for it
 
 until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done
 BOOT=$(settings get global boot_count)
