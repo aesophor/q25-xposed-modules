@@ -28,7 +28,7 @@ Brings back Google Calendar's toolbar, menu and view switch.
 
 ## Smart Launcher
 
-For Smart Launcher 6. App pages start at the top of the screen, and home screen labels are as wide as those on the app page, so they wrap less often.
+For Smart Launcher 6. App pages start at the top of the screen, and home screen labels are as wide as those on the app page, so they wrap less often. On the app page, a word that is slightly too long is drawn narrower instead of being broken.
 
 | | Before | After |
 |---|---|---|
