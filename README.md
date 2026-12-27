@@ -39,6 +39,8 @@ To turn the first one off: **Settings > App page > Advanced settings > [xposed] 
 
 It also fixes **Grid properties** for the home screen and the app page. On a square screen, Columns and Use custom padding did nothing on the app page, and Columns and Rows were swapped on the home screen.
 
+It also prevents one crash of the app page, "Called attach on a child which is not detached", which probably comes from making folders.
+
 If Smart Launcher crashes twice within 10 minutes, the module stays off the next time it starts, until 10 minutes after the last crash.
 
 ## Settings

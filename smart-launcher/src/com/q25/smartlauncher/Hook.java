@@ -60,6 +60,7 @@ public final class Hook implements IXposedHookLoadPackage {
     try { StackFromTopOption.install(lp); } catch (Throwable t) { log("option install failed: " + t); }
     try { HomeLabels.install(lp.classLoader); } catch (Throwable t) { log("labels install failed: " + t); }
     try { AppPageLabels.install(lp.classLoader); } catch (Throwable t) { log("app page labels install failed: " + t); }
+    try { ReattachCrash.install(lp.classLoader); } catch (Throwable t) { log("reattach install failed: " + t); }
     try { fixGridSettings(lp.classLoader); } catch (Throwable t) { log("grid settings install failed: " + t); }
   }
 
