@@ -26,6 +26,21 @@ Brings back Google Calendar's toolbar, menu and view switch.
 |---|---|
 | <img src="docs/calendar-before.png" width="360"> | <img src="docs/calendar-after.png" width="360"> |
 
+## Smart Launcher
+
+For Smart Launcher 6. App pages start at the top of the screen, and home screen labels are as wide as those on the app page, so they wrap less often.
+
+| | Before | After |
+|---|---|---|
+| App page | <img src="docs/smart-launcher-app-page-before.png" width="320"> | <img src="docs/smart-launcher-app-page-after.png" width="320"> |
+| Labels | <img src="docs/smart-launcher-labels-before.png" width="320"> | <img src="docs/smart-launcher-labels-after.png" width="320"> |
+
+To turn the first one off: **Settings > App page > Advanced settings > [xposed] Stack apps from top**.
+
+It also fixes **Grid properties** for the home screen and the app page. On a square screen, Columns and Use custom padding did nothing on the app page, and Columns and Rows were swapped on the home screen.
+
+If Smart Launcher crashes twice within 10 minutes, the module stays off the next time it starts, until 10 minutes after the last crash.
+
 ## Settings
 
 Removes the empty space, shows the account photo, and gives the keyboard settings clearer names that search can find.
