@@ -2,10 +2,14 @@ package com.q25.gboard;
 
 import android.inputmethodservice.InputMethodService;
 import android.text.InputType;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodSession;
+
+import java.util.HashSet;
+import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -29,6 +33,9 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
  * The $ key is KEYCODE_GRAVE and the Q25's key map has no entry for it, so Android types a backtick. It types $ here,
  * ~ with shift and ` with ALT. The key code stays the same, so shortcuts on that key keep working.
  *
+ * Termux reads the left ALT as a terminal's Meta key: ALT+B sends ESC b instead of "!". So in its terminal, ALT+key is
+ * typed here as the key's symbol. Termux's on-screen ALT button is still Meta, and Ctrl+ALT shortcuts still work.
+ *
  * Shift+Space switches to Gboard's next enabled language.
  * Only framework methods are hooked, because Gboard's own names change with every release.
  */
@@ -38,6 +45,7 @@ public final class Hook implements IXposedHookLoadPackage {
   private static int editKeyDown;
   private static boolean dollarDown;
   private static boolean languageDown;
+  private static final Set<Integer> termuxKeysDown = new HashSet<>();
   private static InputMethodService service;
 
   @Override public void handleLoadPackage(LoadPackageParam lp) {
@@ -52,8 +60,13 @@ public final class Hook implements IXposedHookLoadPackage {
       int n = XposedBridge.hookAllMethods(session, "dispatchKeyEvent", new XC_MethodHook() {
         @Override protected void beforeHookedMethod(MethodHookParam p) {
           KeyEvent e = (KeyEvent) p.args[1];
+          if (termuxSymbol(e)) { finish(p); return; }
           if (e.getKeyCode() == KeyEvent.KEYCODE_W) { p.args[1] = symWToPeriod(e); return; }
           if (!isAlt(e.getKeyCode()) && !edit(e) && !dollar(e) && !language(e)) return;
+          finish(p);
+        }
+
+        private void finish(MethodHookParam p) {
           InputMethodSession.EventCallback done = (InputMethodSession.EventCallback) p.args[2];
           if (done != null) done.finishedEvent((Integer) p.args[0], true);
           p.setResult(null);
@@ -111,6 +124,31 @@ public final class Hook implements IXposedHookLoadPackage {
     ic.finishComposingText();
     ic.commitText(e.isAltPressed() ? "`" : e.isShiftPressed() ? "~" : "$", 1);
     dollarDown = true;
+    return true;
+  }
+
+  /** Types left ALT+key's symbol in Termux's terminal. Keys without a symbol, such as Enter, are left alone. */
+  private static boolean termuxSymbol(KeyEvent e) {
+    int k = e.getKeyCode();
+    if (e.getAction() != KeyEvent.ACTION_DOWN) return termuxKeysDown.remove(k);
+    boolean ours = termuxKeysDown.contains(k);
+    if (e.getRepeatCount() == 0) {
+      termuxKeysDown.remove(k);
+      ours = false;
+    } else if (!ours) return false;
+    // From here on, a repeat of one of our keys is always swallowed, even if ALT was let go first.
+    if ((e.getMetaState() & KeyEvent.META_ALT_LEFT_ON) == 0 || isSymHeld(e) || e.isCtrlPressed() || e.isMetaPressed()
+        || k == KeyEvent.KEYCODE_GRAVE || service == null) return ours;
+    EditorInfo field = service.getCurrentInputEditorInfo();
+    InputConnection ic = service.getCurrentInputConnection();
+    // The terminal has no input class. Termux's real text fields do, and ALT already works there.
+    if (field == null || ic == null || !"com.termux".equals(field.packageName)
+        || (field.inputType & InputType.TYPE_MASK_CLASS) != 0) return ours;
+    int c = e.getUnicodeChar(e.getMetaState());
+    if (c <= ' ') return ours; // Also covers dead keys, which are negative.
+    if (c == KeyCharacterMap.PICKER_DIALOG_INPUT) return ours; // ALT+Space's entry in the key map, not a character.
+    ic.commitText(new String(Character.toChars(c)), 1);
+    termuxKeysDown.add(k);
     return true;
   }
 
