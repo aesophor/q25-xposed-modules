@@ -2,7 +2,8 @@
 
 Xposed modules that make apps fit the 720x720 screen of the BlackBerry / Zinwa Q25. The apps themselves are not modified.
 
-These modules are meant for Android 14 (stock ROM / benOS). They have not been tested on Android 16 or 17 (LineageOS).
+> [!NOTE]
+> These modules are meant for Android 14 (stock ROM / benOS). They have not been tested on Android 16 or 17 (LineageOS).
 
 ## Instagram
 
