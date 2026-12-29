@@ -1,47 +1,35 @@
 package com.q25.volume;
 
-/** Loudness between neighbouring steps, from the curve in this phone's audio policy. */
+/** Loudness between neighbouring steps, from the volume table in this phone's audio parameters. */
 public class StepsTest {
-  static final double[][] CURVE = {{1, -58}, {20, -40}, {60, -17}, {100, 0}};
+  static final int[] TABLE = {-64, -42, -39, -36, -33, -30, -27, -24, -21, -18, -15, -12, -9, -6, -3, 0};
 
-  static double db(int index, int max) {
-    double x = 100.0 * index / max;
-    for (int i = 1; i < CURVE.length; i++) {
-      double[] a = CURVE[i - 1], b = CURVE[i];
-      if (x <= b[0]) return a[1] + (x - a[0]) * (b[1] - a[1]) / (b[0] - a[0]);
-    }
-    return 0;
-  }
-
-  static int stock(int i, int max) {
-    float[] f = {0.6f, 0.8f, 0.9f};
-    return i == 0 ? 0 : i <= 3 ? (int) (max * 10 * f[i - 1]) / 10 : max;
-  }
+  static int bluetooth(int step) { return TABLE[Steps.toTable(Steps.absoluteIndex(step, 20))]; }
 
   static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
 
   public static void main(String[] args) {
-    System.out.println("Android's own part of the Bluetooth volume");
-    System.out.println("stock, 15 steps:");
-    for (int i = 1; i <= 5; i++) System.out.printf("  %3d%%  %6.1f dB%n", Steps.percent(i, 15), db(stock(i, 15), 15));
-    System.out.println("module, 20 steps:");
-    for (int i = 1; i <= 11; i++)
-      System.out.printf("  %3d%%  %6.1f dB%n", Steps.percent(i, 20), db(Steps.absoluteIndex(i, 20), 20));
+    System.out.println("step   Bluetooth (Android's part)   speaker and wired");
+    for (int i = 0; i <= 20; i++)
+      System.out.printf("%3d%%  %4d dB  %4d dB%n", Steps.percent(i, 20), bluetooth(i), TABLE[Steps.toTable(i)]);
 
+    check(Steps.toTable(0) == 0 && Steps.toTable(20) == 15, "ends");
+    check(Steps.toTable(99) == 15 && Steps.toTable(-1) == 0, "never outside the table");
     for (int i = 0; i <= 20; i++) check(Steps.percent(i, 20) == 5 * i, "5% steps");
-    for (int max : new int[] {7, 15, 20}) {
-      check(Steps.absoluteIndex(0, max) == 0, "silent at 0");
-      check(Steps.absoluteIndex(max, max) == max, "full at max");
-      for (int i = 1; i < max; i++) {
-        int d = Steps.absoluteIndex(i + 1, max) - Steps.absoluteIndex(i, max);
-        check(d == 0 || d == 1, "smooth at " + i + "/" + max);
-      }
+    for (int i = 1; i <= 20; i++) {
+      check(Steps.toTable(i) >= 1 && Steps.toTable(i) <= 15, "heard at step " + i);
+      // Never louder than the stock volume at the same percentage, rounded up to its next step.
+      check(Steps.toTable(i) <= Math.ceil(i * 15 / 20.0), "not louder at step " + i);
+      if (i >= 6) check(bluetooth(i) == 0, "full signal from 30%");
     }
     for (int i = 1; i < 20; i++) {
-      check(db(Steps.absoluteIndex(i + 1, 20), 20) - db(Steps.absoluteIndex(i, 20), 20) < 3, "Bluetooth step " + i);
-      if (i > 3) check(db(i + 1, 20) - db(i, 20) < 3, "speaker step " + i);
+      int b = bluetooth(i + 1) - bluetooth(i), s = TABLE[Steps.toTable(i + 1)] - TABLE[Steps.toTable(i)];
+      check(b >= 0 && b <= 3, "Bluetooth jump at " + i);
+      check(s >= 0 && s <= 3, "speaker jump at " + i);
     }
-    check(Steps.safeIndex(100, 15, 20) == 130, "safe volume");
+    for (int i = 0; i <= 15; i++) check(Steps.absoluteIndex(i, 15) <= 15, "15-step streams stay in the table");
+    check(Steps.absoluteIndex(0, 15) == 0 && Steps.absoluteIndex(15, 15) == 15, "15-step streams: ends");
+    check(Steps.safeIndex(100) == 130, "safe volume");
     check(Steps.percent(3, 0) == 0, "no maximum yet");
     System.out.println("OK");
   }

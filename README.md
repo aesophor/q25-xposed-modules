@@ -57,7 +57,9 @@ Removes the empty space, shows the account photo, and gives the keyboard setting
 
 Media volume in steps of 5% instead of about 7%, with the percentage above the slider in the system's own volume panel.
 
-It also evens out low volume on Bluetooth. Android turns its own signal down at volume steps 1 to 3 and stops at step 4, so going from 20% to 27% was a jump. Now it changes a little with each step, up to 50%. Between 10% and 45% a Bluetooth headset is quieter than before at the same percentage.
+It also evens out low volume on Bluetooth. Android turns its own signal down at volume steps 1 to 3 and stops at step 4, so going from 20% to 27% was a jump of 6 dB on top of the headset's own step. Now it is 3 dB per 5%, up to 30%.
+
+On the phone's speaker and wired headphones the phone's volume table still has 15 levels, so five steps sound the same as the one before: 20%, 40%, 60%, 80% and 100%.
 
 Turn off **Fine Volume Steps** in Q25 Toolbox: it catches the volume keys first. Restart the phone after turning the module on or off. Turn the volume down before you turn it off: 12 of 20 steps becomes 12 of 15, which is louder.
 

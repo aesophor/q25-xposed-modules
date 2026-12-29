@@ -2,6 +2,7 @@ package com.q25.volume;
 
 import android.content.res.ColorStateList;
 import android.content.res.TypedArray;
+import android.media.AudioAttributes;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -20,8 +21,8 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * In system_server, the media volume gets 20 real steps instead of 15. The volume keys, the slider, apps and
- * Bluetooth all use them, so nothing has to be added on top. In SystemUI, each slider gets its percentage.
+ * In system_server, the media volume gets 20 steps instead of 15. The volume keys, the slider, apps and Bluetooth
+ * all use them; the audio policy below still gets 0 to 15. In SystemUI, each slider gets its percentage.
  */
 public class Hook implements IXposedHookLoadPackage {
   private static final int STREAM_RING = 2, STREAM_MUSIC = 3;
@@ -29,13 +30,15 @@ public class Hook implements IXposedHookLoadPackage {
   private static final String LABEL_TAG = "q25_volume_percent";
 
   private static final Set<String> logged = new HashSet<>();
-  private static int stockMax = 0;
+  /** The media volume has 20 steps now. */
+  private static volatile boolean raised;
+  private static boolean panelHooked;
 
   @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
     try {
       if ("android".equals(lp.packageName)) hookSystem(lp.classLoader);
       else if ("com.android.systemui".equals(lp.packageName)
-          && "com.android.systemui".equals(lp.processName)) hookPanel(lp.classLoader);
+          && "com.android.systemui".equals(lp.processName) && !panelHooked) hookPanel(lp.classLoader);
     } catch (Throwable t) { log("install failed in " + lp.processName + ": " + t); }
   }
 
@@ -45,6 +48,38 @@ public class Hook implements IXposedHookLoadPackage {
     Class<?> service = Class.forName("com.android.server.audio.AudioService", false, cl);
     Class<?> stream = Class.forName("com.android.server.audio.AudioService$VolumeStreamState", false, cl);
     Class<?> dose = Class.forName("com.android.server.audio.SoundDoseHelper", false, cl);
+    Class<?> audio = Class.forName("android.media.AudioSystem");
+    Field maxVolumes = field(service, "MAX_STREAM_VOLUME"), defaults = field(audio, "DEFAULT_STREAM_VOLUME");
+    Field indexMax = field(stream, "mIndexMax"), safeIndex = field(dose, "mSafeMediaVolumeIndex");
+
+    // Everything below AudioService keeps the stock 15 steps: see Steps.TABLE_MAX. These are native methods, so
+    // no caller can have them compiled in.
+    int init = XposedBridge.hookAllMethods(audio, "initStreamVolume", new XC_MethodHook() {
+      @Override protected void beforeHookedMethod(MethodHookParam p) {
+        if ((Integer) p.args[0] == STREAM_MUSIC) p.args[2] = Math.min((Integer) p.args[2], Steps.TABLE_MAX);
+      }
+    }).size();
+    XC_MethodHook toTable = new XC_MethodHook() {
+      @Override protected void beforeHookedMethod(MethodHookParam p) {
+        if (raised && (Integer) p.args[0] == STREAM_MUSIC) p.args[1] = Steps.toTable((Integer) p.args[1]);
+      }
+    };
+    int set = XposedBridge.hookAllMethods(audio, "setStreamVolumeIndex", toTable).size();
+    int db = XposedBridge.hookAllMethods(audio, "getStreamVolumeDB", toTable).size();
+    int group = XposedBridge.hookAllMethods(audio, "setVolumeIndexForAttributes", new XC_MethodHook() {
+      @Override protected void beforeHookedMethod(MethodHookParam p) {
+        try {
+          if (raised && ((AudioAttributes) p.args[0]).getVolumeControlStream() == STREAM_MUSIC) {
+            p.args[1] = Steps.toTable((Integer) p.args[1]);
+          }
+        } catch (Throwable t) { logOnce("group: " + t); }
+      }
+    }).size();
+    String nativeHooks = "init=" + init + " set=" + set + " db=" + db + " group=" + group;
+    if (init == 0 || set == 0 || db == 0 || group == 0) {
+      log("not loaded, the steps would be silent above 75%: " + nativeHooks);
+      return;
+    }
 
     // Small methods may be compiled into their callers, where a hook on them is not seen.
     for (Constructor<?> c : service.getDeclaredConstructors()) deoptimize(c);
@@ -55,13 +90,15 @@ public class Hook implements IXposedHookLoadPackage {
     int steps = XposedBridge.hookAllMethods(service, "createStreamStates", new XC_MethodHook() {
       @Override protected void beforeHookedMethod(MethodHookParam p) {
         try {
-          int[] max = (int[]) field(service, "MAX_STREAM_VOLUME").get(null);
-          if (max[STREAM_MUSIC] >= Steps.MEDIA_MAX) return;
-          int[] def = (int[]) field(Class.forName("android.media.AudioSystem"), "DEFAULT_STREAM_VOLUME").get(null);
-          stockMax = max[STREAM_MUSIC];
-          if (def[STREAM_MUSIC] > 0) def[STREAM_MUSIC] = def[STREAM_MUSIC] * Steps.MEDIA_MAX / stockMax;
+          int[] max = (int[]) maxVolumes.get(null), def = (int[]) defaults.get(null);
+          if (max[STREAM_MUSIC] != Steps.TABLE_MAX) {
+            log("media steps left alone: " + max[STREAM_MUSIC]);
+            return;
+          }
+          if (def[STREAM_MUSIC] > 0) def[STREAM_MUSIC] = def[STREAM_MUSIC] * Steps.MEDIA_MAX / Steps.TABLE_MAX;
           max[STREAM_MUSIC] = Steps.MEDIA_MAX;
-          log("media steps: " + stockMax + " -> " + Steps.MEDIA_MAX);
+          raised = true;
+          log("media steps: " + Steps.TABLE_MAX + " -> " + Steps.MEDIA_MAX);
         } catch (Throwable t) { logOnce("steps: " + t); }
       }
     }).size();
@@ -69,8 +106,10 @@ public class Hook implements IXposedHookLoadPackage {
     int bluetooth = XposedBridge.hookAllMethods(stream, "getAbsoluteVolumeIndex", new XC_MethodHook() {
       @Override protected void beforeHookedMethod(MethodHookParam p) {
         try {
-          int max = (field(stream, "mIndexMax").getInt(p.thisObject) + 5) / 10;
-          p.setResult(Steps.absoluteIndex((Integer) p.args[0], max));
+          int max = (indexMax.getInt(p.thisObject) + 5) / 10;
+          if (max == Steps.MEDIA_MAX || max == Steps.TABLE_MAX) {
+            p.setResult(Steps.absoluteIndex((Integer) p.args[0], max));
+          }
         } catch (Throwable t) { logOnce("bluetooth: " + t); }
       }
     }).size();
@@ -80,15 +119,14 @@ public class Hook implements IXposedHookLoadPackage {
       @Override protected void afterHookedMethod(MethodHookParam p) {
         try {
           int device = (Integer) p.args[0];
-          if (stockMax == 0 || device != DEVICE_WIRED_HEADSET && device != DEVICE_WIRED_HEADPHONE) return;
+          if (!raised || device != DEVICE_WIRED_HEADSET && device != DEVICE_WIRED_HEADPHONE) return;
           int index = (Integer) p.getResult();
-          if (index == field(dose, "mSafeMediaVolumeIndex").getInt(p.thisObject)) {
-            p.setResult(Steps.safeIndex(index, stockMax, Steps.MEDIA_MAX));
-          }
+          if (index == safeIndex.getInt(p.thisObject)) p.setResult(Steps.safeIndex(index));
         } catch (Throwable t) { logOnce("safe volume: " + t); }
       }
     }).size();
-    log("loaded in system_server: steps=" + steps + " bluetooth=" + bluetooth + " callers=" + callers + " safe=" + safe);
+    log("loaded in system_server: " + nativeHooks + " steps=" + steps + " bluetooth=" + bluetooth + " callers=" + callers
+        + " safe=" + safe);
   }
 
   // ---------------------------------------------------------------- SystemUI
@@ -105,6 +143,7 @@ public class Hook implements IXposedHookLoadPackage {
         try { updateLabel(p.args[0]); } catch (Throwable t) { logOnce("percentage: " + t); }
       }
     }).size();
+    panelHooked = true;
     log("loaded in com.android.systemui: initRow=" + init + " updateVolumeRowH=" + update);
   }
 
