@@ -53,6 +53,14 @@ Removes the empty space, shows the account photo, and gives the keyboard setting
 | Search | <img src="docs/settings-search-before.png" width="320"> | <img src="docs/settings-search-after.png" width="320"> |
 | Pages | <img src="docs/settings-page-before.png" width="320"> | <img src="docs/settings-page-after.png" width="320"> |
 
+## Volume
+
+Media volume in steps of 5% instead of about 7%, with the percentage above the slider in the system's own volume panel.
+
+It also evens out low volume on Bluetooth. Android turns its own signal down at volume steps 1 to 3 and stops at step 4, so going from 20% to 27% was a jump. Now it changes a little with each step, up to 50%. Between 10% and 45% a Bluetooth headset is quieter than before at the same percentage.
+
+Turn off **Fine Volume Steps** in Q25 Toolbox: it catches the volume keys first. Restart the phone after turning the module on or off. Turn the volume down before you turn it off: 12 of 20 steps becomes 12 of 15, which is louder.
+
 ## GPU mode
 
 Part of the Settings module: **Q25 Hardware Settings > GPU mode**, and a quick settings tile. For games that lag while the GPU looks half idle.
