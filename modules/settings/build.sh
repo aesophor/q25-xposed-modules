@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 BT=$SDK/build-tools/36.0.0
 JAR=$SDK/platforms/android-34/android.jar
-KS=${KEYSTORE:-../../keys/q25.keystore}
+KS=${KEYSTORE:-../../../keys/q25.keystore}
 command rm -rf build
 mkdir -p build/stubs build/classes build/dex build/gen
 # Changes with the source. Settings' search reads everything again when it does (Hook.hookIndex).
