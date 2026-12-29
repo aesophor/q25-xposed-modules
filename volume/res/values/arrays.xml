@@ -3,7 +3,9 @@
     <string-array name="xposed_scope">
         <!-- System Framework (system_server), for the steps -->
         <item>android</item>
-        <!-- For the percentage in the volume panel -->
+        <!-- For the volume that the headset gets -->
+        <item>com.android.bluetooth</item>
+        <!-- For the volume panel -->
         <item>com.android.systemui</item>
     </string-array>
 </resources>

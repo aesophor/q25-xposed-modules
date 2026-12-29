@@ -61,7 +61,9 @@ It also evens out low volume on Bluetooth. Android turns its own signal down at 
 
 On the phone's speaker and wired headphones the phone's volume table still has 15 levels, so five steps sound the same as the one before: 20%, 40%, 60%, 80% and 100%.
 
-Turn off **Fine Volume Steps** in Q25 Toolbox: it catches the volume keys first. Restart the phone after turning the module on or off. Turn the volume down before you turn it off: 12 of 20 steps becomes 12 of 15, which is louder.
+Android and its Bluetooth app still save the volume in the stock 15 steps, and the module only remembers how far it is towards the next one. So it can be turned off or uninstalled at any time, without changing the volume first: after a restart each volume is at the stock step below, at most 5 points lower. 5% becomes 7% instead of silence. Other apps see the stock steps.
+
+Turn off **Fine Volume Steps** in Q25 Toolbox: it catches the volume keys first. Restart the phone after turning the module on or off.
 
 ## GPU mode
 
