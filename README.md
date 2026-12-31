@@ -68,6 +68,12 @@ Android and its Bluetooth app still save the volume in the stock 15 steps, and t
 
 Turn off **Fine Volume Steps** in Q25 Toolbox: it catches the volume keys first. Restart the phone after turning the module on or off.
 
+## Lockscreen media player fix
+
+The media player's play button no longer overlaps the name of the audio output, such as "AirPods Pro". The button sits 12dp lower; the player keeps its size. Works on the lock screen and in the notification shade.
+
+Scope: System UI. Restart the phone after turning the module on or off.
+
 ## GPU mode
 
 Part of the Settings module: **Q25 Hardware Settings > GPU mode**, and a quick settings tile. For games that lag while the GPU looks half idle.
