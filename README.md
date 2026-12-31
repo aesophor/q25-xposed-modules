@@ -72,6 +72,8 @@ Turn off **Fine Volume Steps** in Q25 Toolbox: it catches the volume keys first.
 
 The media player's play button no longer overlaps the name of the audio output, such as "AirPods Pro". The button sits 12dp lower; the player keeps its size. Works on the lock screen and in the notification shade.
 
+In the notification shade, the player shows only after you expand quick settings (pull down a second time), which leaves more room for notifications. The lock screen still shows it, until you pull down the shade there.
+
 Scope: System UI. Restart the phone after turning the module on or off.
 
 ## GPU mode
